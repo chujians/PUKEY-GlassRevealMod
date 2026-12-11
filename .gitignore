@@ -1,0 +1,11 @@
+*.obj
+*.o
+*.lib
+*.exp
+*.pdb
+*.log
+*.bak
+build/
+dist_staging/
+*.zip
+version.dll
