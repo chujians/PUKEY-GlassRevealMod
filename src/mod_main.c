@@ -33,34 +33,69 @@ static const char* StrRChrA(const char* s, char ch) {
 
 // ============================================================================
 // PUKEY GODDESS SHOT TRICK (UE 5.8 / Project Bacchus) 酒杯酒精度数揭示 Mod
-// 目标版本：PUKEY_GODDESS_SHOT_TRICK-Win64-Shipping.exe (FileVersion 1.0.1.3088)
+// 已验证版本：1.0.2.3104 / 1.0.1.3088，并支持后续小版本 PE 特征码自动适配
 // ============================================================================
 
-// 游戏主程序内经实测定位的 RVA 常量
-#define RVA_AACTOR_GETWORLD                  0x02400A80ULL
-#define RVA_GET_MAINGAME_SUBSYSTEM           0x04D49EA0ULL
-#define RVA_GLASS_OPENTOPLAYER_THUNK         0x04D19E40ULL
-#define RVA_GLASS_CLOSEFROMPLAYER_THUNK      0x04D18A30ULL
+typedef struct {
+    const char* versionTag;
+    uintptr_t   rvaGetWorld;
+    uintptr_t   rvaGetMainGameSubsys;
+    uintptr_t   rvaOpenToPlayerThunk;
+    uintptr_t   rvaCloseFromPlayerThunk;
+    uintptr_t   rvaPcVtableTickSlot;
+    uintptr_t   rvaPcTickOrig;
+    uintptr_t   rvaGphVtableAddGlassSlot;
+    uintptr_t   rvaGphAddGlassOrig;
+    uintptr_t   rvaGphVtableResetSlot;
+    uintptr_t   rvaGphResetOrig;
+    uintptr_t   rvaGlassVtableOpenImplSlot;
+    uintptr_t   rvaGlassOpenImplOrig;
+    uintptr_t   rvaGphShuffle;
+    uintptr_t   rvaCountUnopenedGlasses;
+    uintptr_t   rvaBartenderSelectGlass;
+} GameRvaProfile;
 
-// Vtable 槽位 RVA 及原始函数 RVA（用于安全校验与无侵入 Vtable Hook）
-#define RVA_PC_VTABLE_TICK_SLOT              0x07919798ULL // ABCS_PlayerController vtable + 0x4f8
-#define RVA_PC_TICK_ORIG                     0x04DBC0D0ULL
+// 已知版本的实测 RVA 表（优先 0ms 直接命中并逐项校验）
+static const GameRvaProfile kKnownProfiles[] = {
+    {
+        "1.0.2.3104",
+        0x024009C0ULL, // AActor::GetWorld
+        0x04D49B10ULL, // UBCS_MainGameSubsystem::Get
+        0x04D19A80ULL, // ABCS_Glass::OpenToPlayer thunk
+        0x04D18670ULL, // ABCS_Glass::CloseFromPlayer thunk
+        0x07918808ULL, // ABCS_PlayerController vtable + 0x4f8
+        0x04DBBD40ULL, // ABCS_PlayerController::Tick
+        0x07907F40ULL, // ABCS_GlassPlacementHandler vtable + 0x738
+        0x04DC54A0ULL, // ABCS_GlassPlacementHandler::AddGlassToBoard_Implementation
+        0x07907ED8ULL, // ABCS_GlassPlacementHandler vtable + 0x6d0
+        0x04DC6B10ULL, // ABCS_GlassPlacementHandler::Reset
+        0x07907738ULL, // ABCS_Glass vtable + 0x738
+        0x04DC4A90ULL, // ABCS_Glass::OpenToPlayer_Implementation
+        0x04DC6C00ULL, // ABCS_GlassPlacementHandler::Shuffle
+        0x04DEED80ULL, // CountUnopenedGlasses
+        0x04D9CEE0ULL  // ABCS_Drinker_Bartender::SelectGlass
+    },
+    {
+        "1.0.1.3088",
+        0x02400A80ULL,
+        0x04D49EA0ULL,
+        0x04D19E40ULL,
+        0x04D18A30ULL,
+        0x07919798ULL,
+        0x04DBC0D0ULL,
+        0x07908ED0ULL,
+        0x04DC5830ULL,
+        0x07908E68ULL,
+        0x04DC6EA0ULL,
+        0x079086C8ULL,
+        0x04DC4E20ULL,
+        0x04DC6F90ULL,
+        0x04DEEE70ULL,
+        0x04D9D270ULL
+    }
+};
 
-#define RVA_GPH_VTABLE_ADDGLASS_SLOT         0x07908ED0ULL // ABCS_GlassPlacementHandler vtable + 0x738
-#define RVA_GPH_ADDGLASS_ORIG                0x04DC5830ULL
-
-#define RVA_GPH_VTABLE_RESET_SLOT            0x07908E68ULL // ABCS_GlassPlacementHandler vtable + 0x6d0
-#define RVA_GPH_RESET_ORIG                   0x04DC6EA0ULL
-
-#define RVA_GLASS_VTABLE_OPENIMPL_SLOT       0x079086C8ULL // ABCS_Glass vtable + 0x738
-#define RVA_GLASS_OPENIMPL_ORIG              0x04DC4E20ULL
-
-// Inline Hook 目标 RVA
-#define RVA_GPH_SHUFFLE                      0x04DC6F90ULL // 17-byte safe prologue
-#define RVA_COUNT_UNOPENED_GLASSES           0x04DEEE70ULL // 19-byte safe prologue
-#define RVA_BARTENDER_SELECT_GLASS           0x04D9D270ULL // 17-byte safe prologue
-
-// 对象成员偏移量
+// 对象成员偏移量（1.0.1.3088 与 1.0.2.3104 实测一致）
 #define OFF_SUBSYS_GLASS_HANDLER             0x01E8ULL // UBCS_MainGameSubsystem::GlassPlacementHandler
 #define OFF_GPH_GLASSES_DATA                 0x0310ULL // ABCS_GlassPlacementHandler::GlassesOnBoard.Data
 #define OFF_GPH_GLASSES_NUM                  0x0318ULL // ABCS_GlassPlacementHandler::GlassesOnBoard.ArrayNum
@@ -655,6 +690,329 @@ static int InstallInlineHook(uintptr_t targetVa, const uint8_t* expectedBytes, s
     return 1;
 }
 
+static const uint8_t kSigShuffle[17] = {
+    0x88, 0x54, 0x24, 0x10, 0x55, 0x53, 0x56, 0x57,
+    0x41, 0x55, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24, 0xD1
+};
+
+static const uint8_t kSigCountUnopened[19] = {
+    0x40, 0x55, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48,
+    0x8D, 0x6C, 0x24, 0xC1, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00
+};
+
+static const uint8_t kSigSelectGlass[17] = {
+    0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
+    0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x33, 0xF6
+};
+
+typedef struct {
+    uintptr_t textVa;
+    size_t    textSize;
+    uintptr_t rdataVa;
+    size_t    rdataSize;
+    size_t    sizeOfImage;
+} GamePeLayout;
+
+static int ParseGamePeLayout(uintptr_t base, GamePeLayout* out) {
+    const uint8_t* p = (const uint8_t*)base;
+    if (!p || p[0] != 'M' || p[1] != 'Z') return 0;
+    uint32_t peOff = *(const uint32_t*)(p + 0x3C);
+    if (peOff < 0x40 || peOff > 0x1000) return 0;
+    if (*(const uint32_t*)(p + peOff) != 0x00004550U) return 0; // "PE\0\0"
+
+    uint16_t numSec   = *(const uint16_t*)(p + peOff + 6);
+    uint16_t optHdrSz = *(const uint16_t*)(p + peOff + 20);
+    if (numSec == 0 || numSec > 64 || optHdrSz < 0x70) return 0;
+
+    out->textVa      = 0;
+    out->textSize    = 0;
+    out->rdataVa     = 0;
+    out->rdataSize   = 0;
+    out->sizeOfImage = *(const uint32_t*)(p + peOff + 24 + 56);
+
+    const uint8_t* sec = p + peOff + 24 + optHdrSz;
+    for (uint16_t i = 0; i < numSec; ++i) {
+        const uint8_t* sh = sec + (size_t)i * 40;
+        uint32_t vSize = *(const uint32_t*)(sh + 8);
+        uint32_t vAddr = *(const uint32_t*)(sh + 12);
+        uint32_t rSize = *(const uint32_t*)(sh + 16);
+        size_t   span  = (rSize > 0 && rSize < vSize) ? (size_t)rSize : (size_t)vSize;
+        if (MemEqual(sh, ".text\0\0\0", 8)) {
+            out->textVa   = vAddr;
+            out->textSize = span;
+        } else if (MemEqual(sh, ".rdata\0\0", 8)) {
+            out->rdataVa   = vAddr;
+            out->rdataSize = span;
+        }
+    }
+    return (out->textVa != 0 && out->textSize > 0x1000 &&
+            out->rdataVa != 0 && out->rdataSize > 0x1000 &&
+            out->sizeOfImage > out->rdataVa);
+}
+
+static int IsRvaInRange(uintptr_t rva, size_t len, uintptr_t start, size_t size) {
+    return (rva >= start && len <= size && (rva - start) <= (size - len));
+}
+
+// 在 [secVa, secVa + secSize) 中搜索带通配符字节模式，仅当唯一命中（count == 1）时返回 1
+static int FindUniquePattern(uintptr_t base, uintptr_t secVa, size_t secSize,
+                             const uint8_t* pat, const uint8_t* mask, size_t patLen,
+                             uintptr_t* outRva) {
+    if (patLen < 4 || secSize < patLen) return 0;
+    const uint8_t* buf = (const uint8_t*)(base + secVa);
+    size_t limit = secSize - patLen;
+    uintptr_t foundRva = 0;
+    int hitCount = 0;
+
+    uint8_t b0 = pat[0], b1 = pat[1], b2 = pat[2], b3 = pat[3];
+    for (size_t i = 0; i <= limit; ++i) {
+        if (buf[i] != b0 || buf[i + 1] != b1 || buf[i + 2] != b2 || buf[i + 3] != b3) {
+            continue;
+        }
+        int matched = 1;
+        for (size_t j = 4; j < patLen; ++j) {
+            if (mask[j] && buf[i + j] != pat[j]) {
+                matched = 0;
+                break;
+            }
+        }
+        if (matched) {
+            foundRva = secVa + i;
+            ++hitCount;
+            if (hitCount > 1) return 0; // 非唯一匹配，拒绝使用
+        }
+    }
+    if (hitCount == 1) {
+        *outRva = foundRva;
+        return 1;
+    }
+    return 0;
+}
+
+// 在 .rdata 中按 8 字节对齐查找唯一指向 targetVa 的 Vtable 槽位
+static int FindUniqueRdataPtr(uintptr_t base, const GamePeLayout* pe, uintptr_t targetVa, uintptr_t* outSlotRva) {
+    const uint8_t* buf = (const uint8_t*)(base + pe->rdataVa);
+    uintptr_t foundRva = 0;
+    int hitCount = 0;
+    for (size_t off = 0; off + sizeof(uintptr_t) <= pe->rdataSize; off += sizeof(uintptr_t)) {
+        if (*(const uintptr_t*)(buf + off) == targetVa) {
+            foundRva = pe->rdataVa + off;
+            ++hitCount;
+            if (hitCount > 1) return 0;
+        }
+    }
+    if (hitCount == 1) {
+        *outSlotRva = foundRva;
+        return 1;
+    }
+    return 0;
+}
+
+static int ResolveRel32Call(uintptr_t base, const GamePeLayout* pe, uintptr_t callInstrRva, uintptr_t* outTargetRva) {
+    if (!IsRvaInRange(callInstrRva, 5, pe->textVa, pe->textSize)) return 0;
+    const uint8_t* p = (const uint8_t*)(base + callInstrRva);
+    if (p[0] != 0xE8 && p[0] != 0xE9) return 0;
+    int32_t disp = *(const int32_t*)(p + 1);
+    int64_t target = (int64_t)callInstrRva + 5 + (int64_t)disp;
+    if (target <= 0) return 0;
+    uintptr_t tgtRva = (uintptr_t)target;
+    if (!IsRvaInRange(tgtRva, 16, pe->textVa, pe->textSize)) return 0;
+    *outTargetRva = tgtRva;
+    return 1;
+}
+
+static int VerifyStaticProfile(uintptr_t base, const GamePeLayout* pe, const GameRvaProfile* prof) {
+    if (!IsRvaInRange(prof->rvaPcVtableTickSlot, 8, pe->rdataVa, pe->rdataSize)) return 0;
+    if (!IsRvaInRange(prof->rvaGphVtableAddGlassSlot, 8, pe->rdataVa, pe->rdataSize)) return 0;
+    if (!IsRvaInRange(prof->rvaGphVtableResetSlot, 8, pe->rdataVa, pe->rdataSize)) return 0;
+    if (!IsRvaInRange(prof->rvaGlassVtableOpenImplSlot, 8, pe->rdataVa, pe->rdataSize)) return 0;
+
+    if (!IsRvaInRange(prof->rvaGphShuffle, sizeof(kSigShuffle), pe->textVa, pe->textSize)) return 0;
+    if (!IsRvaInRange(prof->rvaCountUnopenedGlasses, sizeof(kSigCountUnopened), pe->textVa, pe->textSize)) return 0;
+    if (!IsRvaInRange(prof->rvaBartenderSelectGlass, sizeof(kSigSelectGlass), pe->textVa, pe->textSize)) return 0;
+
+    if (*(const uintptr_t*)(base + prof->rvaPcVtableTickSlot) != base + prof->rvaPcTickOrig) return 0;
+    if (*(const uintptr_t*)(base + prof->rvaGphVtableAddGlassSlot) != base + prof->rvaGphAddGlassOrig) return 0;
+    if (*(const uintptr_t*)(base + prof->rvaGphVtableResetSlot) != base + prof->rvaGphResetOrig) return 0;
+    if (*(const uintptr_t*)(base + prof->rvaGlassVtableOpenImplSlot) != base + prof->rvaGlassOpenImplOrig) return 0;
+
+    if (!MemEqual((const void*)(base + prof->rvaGphShuffle), kSigShuffle, sizeof(kSigShuffle))) return 0;
+    if (!MemEqual((const void*)(base + prof->rvaCountUnopenedGlasses), kSigCountUnopened, sizeof(kSigCountUnopened))) return 0;
+    if (!MemEqual((const void*)(base + prof->rvaBartenderSelectGlass), kSigSelectGlass, sizeof(kSigSelectGlass))) return 0;
+
+    return 1;
+}
+
+// 后续游戏更新时的自动特征码定位（全部采用唯一命中 + 交叉校验，任何一项存疑则放弃）
+static int ResolveProfileBySignature(uintptr_t base, const GamePeLayout* pe, GameRvaProfile* out) {
+    static const uint8_t patOpenImpl[] = {
+        0x48, 0x83, 0xEC, 0x28, 0x0F, 0xB6, 0x81, 0xED, 0x02, 0x00, 0x00,
+        0x66, 0xC7, 0x81, 0xED, 0x02, 0x00, 0x00, 0x01, 0x01, 0x84, 0xC0,
+        0x75, 0x23, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74,
+        0x19, 0x48, 0x8B, 0xC8, 0xE8
+    };
+    static const uint8_t mskOpenImpl[] = {
+        1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,0,0,0,0,1,1,1,1,
+        1,1,1,1,1
+    };
+
+    static const uint8_t patOpenThunk[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,
+        0x48, 0x83, 0xEC, 0x30, 0x0F, 0xB6, 0xF2, 0x49, 0x8B, 0xF8, 0x48, 0x8B, 0x15, 0x00, 0x00, 0x00,
+        0x00, 0x48, 0x8B, 0xD9, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xC8, 0x48, 0x8B, 0xE8, 0xE8,
+        0x00, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0x0B, 0x48, 0x8B, 0xCB, 0xF6, 0x80, 0xD8, 0x00, 0x00, 0x00,
+        0x80, 0x75, 0x1B, 0x4C, 0x8D, 0x44, 0x24, 0x20, 0x40, 0x88, 0x74, 0x24, 0x20, 0x48, 0x8B, 0xD5,
+        0x48, 0x89, 0x7C, 0x24, 0x28, 0x41, 0xFF, 0x91, 0x50, 0x02, 0x00, 0x00, 0xEB, 0x0E, 0x4C, 0x8B,
+        0xC7, 0x40, 0x0F, 0xB6, 0xD6, 0x41, 0xFF, 0x91, 0x38, 0x07, 0x00, 0x00
+    };
+    static const uint8_t mskOpenThunk[] = {
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,
+        0,1,1,1,1,0,0,0,0,1,1,1,1,1,1,1,
+        0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1
+    };
+
+    static const uint8_t patCloseThunk[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x15, 0x00, 0x00, 0x00,
+        0x00, 0x48, 0x8B, 0xD9, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xC8, 0x48, 0x8B, 0xF8, 0xE8,
+        0x00, 0x00, 0x00, 0x00, 0x4C, 0x8B, 0x0B, 0x48, 0x8B, 0xCB, 0xF6, 0x80, 0xD8, 0x00, 0x00, 0x00,
+        0x80, 0x75, 0x17, 0x45, 0x33, 0xC0, 0x48, 0x8B, 0xD7, 0x48, 0x8B, 0x5C, 0x24, 0x30, 0x48, 0x83,
+        0xC4, 0x20, 0x5F, 0x49, 0xFF, 0xA1, 0x50, 0x02, 0x00, 0x00, 0x48, 0x8B, 0x5C, 0x24, 0x30, 0x48,
+        0x83, 0xC4, 0x20, 0x5F, 0x49, 0xFF, 0xA1, 0x40, 0x07, 0x00, 0x00
+    };
+    static const uint8_t mskCloseThunk[] = {
+        1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,
+        0,1,1,1,1,0,0,0,0,1,1,1,1,1,1,1,
+        0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1
+    };
+
+    static const uint8_t patPcTick[] = {
+        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xD9, 0xE8, 0x00, 0x00,
+        0x00, 0x00, 0x33, 0xD2, 0x48, 0x8B, 0xCB, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x74, 0x10,
+        0x48, 0x8B, 0xCB, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x84, 0xC0, 0x75, 0x04, 0xB2, 0x01, 0xEB, 0x02,
+        0x33, 0xD2, 0x48, 0x8B, 0xCB, 0xE8
+    };
+    static const uint8_t mskPcTick[] = {
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,
+        0,0,1,1,1,1,1,1,0,0,0,0,1,1,1,1,
+        1,1,1,1,0,0,0,0,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1
+    };
+
+    static const uint8_t patGphReset[] = {
+        0x41, 0x56, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x89, 0x74, 0x24, 0x48, 0x4C, 0x8D, 0xB1, 0x10, 0x03,
+        0x00, 0x00, 0x49, 0x63, 0x46, 0x08, 0x48, 0x89, 0x7C, 0x24, 0x50, 0x49, 0x8B, 0x3E
+    };
+    static const uint8_t mskGphReset[sizeof(patGphReset)] = {
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1,1,1
+    };
+
+    static const uint8_t patGphShuffle[] = {
+        0x88, 0x54, 0x24, 0x10, 0x55, 0x53, 0x56, 0x57, 0x41, 0x55, 0x41, 0x56,
+        0x48, 0x8D, 0x6C, 0x24, 0xD1, 0x48, 0x81, 0xEC, 0x98, 0x00, 0x00, 0x00
+    };
+    static const uint8_t mskGphShuffle[sizeof(patGphShuffle)] = {
+        1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1
+    };
+
+    static const uint8_t patHasUnopened[] = {
+        0x48, 0x83, 0xEC, 0x28, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xC8, 0xE8, 0x00, 0x00, 0x00,
+        0x00, 0x48, 0xC1, 0xE8, 0x20, 0x85, 0xC0, 0x0F, 0x9F, 0xC0, 0x48, 0x83, 0xC4, 0x28, 0xC3
+    };
+    static const uint8_t mskHasUnopened[] = {
+        1,1,1,1,1,0,0,0,0,1,1,1,1,0,0,0,
+        0,1,1,1,1,1,1,1,1,1,1,1,1,1,1
+    };
+
+    static const uint8_t patSelectGlass[] = {
+        0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x56, 0x41, 0x57, 0x48,
+        0x83, 0xEC, 0x40, 0x33, 0xF6, 0x0F, 0x29, 0x74, 0x24, 0x30, 0x49, 0x8B
+    };
+    static const uint8_t mskSelectGlass[sizeof(patSelectGlass)] = {
+        1,1,1,1,1,1,1,1,1,1,1,1,
+        1,1,1,1,1,1,1,1,1,1,1,1
+    };
+
+    uintptr_t rvaHasUnopened = 0;
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patOpenImpl, mskOpenImpl, sizeof(patOpenImpl), &out->rvaGlassOpenImplOrig)) {
+        ModLog("AutoScan failed: OpenToPlayer_Impl");
+        return 0;
+    }
+    if (!ResolveRel32Call(base, pe, out->rvaGlassOpenImplOrig + 0x18, &out->rvaGetWorld) ||
+        !ResolveRel32Call(base, pe, out->rvaGlassOpenImplOrig + 0x25, &out->rvaGetMainGameSubsys)) {
+        ModLog("AutoScan failed: GetWorld / GetMainGameSubsys");
+        return 0;
+    }
+    if (!FindUniqueRdataPtr(base, pe, base + out->rvaGlassOpenImplOrig, &out->rvaGlassVtableOpenImplSlot)) {
+        ModLog("AutoScan failed: Glass OpenImpl vtable slot");
+        return 0;
+    }
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patOpenThunk, mskOpenThunk, sizeof(patOpenThunk), &out->rvaOpenToPlayerThunk)) {
+        ModLog("AutoScan failed: OpenToPlayer thunk");
+        return 0;
+    }
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patCloseThunk, mskCloseThunk, sizeof(patCloseThunk), &out->rvaCloseFromPlayerThunk)) {
+        ModLog("AutoScan failed: CloseFromPlayer thunk");
+        return 0;
+    }
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patPcTick, mskPcTick, sizeof(patPcTick), &out->rvaPcTickOrig) ||
+        !FindUniqueRdataPtr(base, pe, base + out->rvaPcTickOrig, &out->rvaPcVtableTickSlot)) {
+        ModLog("AutoScan failed: PC::Tick");
+        return 0;
+    }
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patGphReset, mskGphReset, sizeof(patGphReset), &out->rvaGphResetOrig) ||
+        !FindUniqueRdataPtr(base, pe, base + out->rvaGphResetOrig, &out->rvaGphVtableResetSlot)) {
+        ModLog("AutoScan failed: GPH::Reset");
+        return 0;
+    }
+    // AddGlassToBoard_Implementation 位于同一张 Vtable 的 Reset 槽位 + 0x68 (+0x6d0 -> +0x738)
+    out->rvaGphVtableAddGlassSlot = out->rvaGphVtableResetSlot + 0x68;
+    if (!IsRvaInRange(out->rvaGphVtableAddGlassSlot, 8, pe->rdataVa, pe->rdataSize)) {
+        ModLog("AutoScan failed: GPH::AddGlass slot OOB");
+        return 0;
+    }
+    uintptr_t addGlassVa = *(const uintptr_t*)(base + out->rvaGphVtableAddGlassSlot);
+    if (addGlassVa <= base || !IsRvaInRange(addGlassVa - base, 16, pe->textVa, pe->textSize)) {
+        ModLog("AutoScan failed: GPH::AddGlass target invalid");
+        return 0;
+    }
+    out->rvaGphAddGlassOrig = addGlassVa - base;
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patGphShuffle, mskGphShuffle, sizeof(patGphShuffle), &out->rvaGphShuffle)) {
+        ModLog("AutoScan failed: GPH::Shuffle");
+        return 0;
+    }
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patHasUnopened, mskHasUnopened, sizeof(patHasUnopened), &rvaHasUnopened) ||
+        !ResolveRel32Call(base, pe, rvaHasUnopened + 0x0C, &out->rvaCountUnopenedGlasses) ||
+        !MemEqual((const void*)(base + out->rvaCountUnopenedGlasses), kSigCountUnopened, sizeof(kSigCountUnopened))) {
+        ModLog("AutoScan failed: CountUnopenedGlasses");
+        return 0;
+    }
+
+    if (!FindUniquePattern(base, pe->textVa, pe->textSize, patSelectGlass, mskSelectGlass, sizeof(patSelectGlass), &out->rvaBartenderSelectGlass)) {
+        ModLog("AutoScan failed: Bartender::SelectGlass");
+        return 0;
+    }
+
+    out->versionTag = "auto-sigscan";
+    return 1;
+}
+
 static int IsTargetGameProcess(void) {
     char exePath[MAX_PATH];
     exePath[0] = '\0';
@@ -678,57 +1036,83 @@ static void InstallMod(HMODULE hSelf) {
         return;
     }
 
-    g_fnGetWorld          = (FnGetWorld_t)(g_gameBase + RVA_AACTOR_GETWORLD);
-    g_fnGetMainGameSubsys = (FnGetMainGameSubsys_t)(g_gameBase + RVA_GET_MAINGAME_SUBSYSTEM);
-    g_fnOpenToPlayer      = (FnOpenToPlayer_t)(g_gameBase + RVA_GLASS_OPENTOPLAYER_THUNK);
-    g_fnCloseFromPlayer   = (FnCloseFromPlayer_t)(g_gameBase + RVA_GLASS_CLOSEFROMPLAYER_THUNK);
+    GamePeLayout pe;
+    if (!ParseGamePeLayout(g_gameBase, &pe)) {
+        ModLog("解析游戏 PE 区段失败，安全跳过 Hook 安装");
+        return;
+    }
+
+    GameRvaProfile active;
+    int resolved = 0;
+    const size_t numProfiles = sizeof(kKnownProfiles) / sizeof(kKnownProfiles[0]);
+    for (size_t i = 0; i < numProfiles; ++i) {
+        if (VerifyStaticProfile(g_gameBase, &pe, &kKnownProfiles[i])) {
+            active = kKnownProfiles[i];
+            resolved = 1;
+            break;
+        }
+    }
+
+    if (!resolved) {
+        ModLog("未命中已知静态版本表，尝试特征码自动定位...");
+        if (ResolveProfileBySignature(g_gameBase, &pe, &active)) {
+            resolved = 1;
+        }
+    }
+
+    if (!resolved) {
+        ModLog("所有定位方式均未通过校验，已安全跳过 Hook 安装 (GameBase=0x%08X%08X)",
+               (unsigned)(g_gameBase >> 32), (unsigned)(g_gameBase & 0xFFFFFFFFULL));
+        return;
+    }
+
+    ModLog("Target profile matched: %s | GetWorld=0x%08X Subsys=0x%08X Open=0x%08X Close=0x%08X",
+           active.versionTag,
+           (unsigned)active.rvaGetWorld,
+           (unsigned)active.rvaGetMainGameSubsys,
+           (unsigned)active.rvaOpenToPlayerThunk,
+           (unsigned)active.rvaCloseFromPlayerThunk);
+
+    g_fnGetWorld          = (FnGetWorld_t)(g_gameBase + active.rvaGetWorld);
+    g_fnGetMainGameSubsys = (FnGetMainGameSubsys_t)(g_gameBase + active.rvaGetMainGameSubsys);
+    g_fnOpenToPlayer      = (FnOpenToPlayer_t)(g_gameBase + active.rvaOpenToPlayerThunk);
+    g_fnCloseFromPlayer   = (FnCloseFromPlayer_t)(g_gameBase + active.rvaCloseFromPlayerThunk);
 
     int okCount = 0;
 
     // 1. Vtable Hooks
-    okCount += PatchVtableSlot(g_gameBase + RVA_PC_VTABLE_TICK_SLOT,
-                               g_gameBase + RVA_PC_TICK_ORIG,
+    okCount += PatchVtableSlot(g_gameBase + active.rvaPcVtableTickSlot,
+                               g_gameBase + active.rvaPcTickOrig,
                                (void*)Hook_PCTick, (void**)&g_origPCTick);
 
-    okCount += PatchVtableSlot(g_gameBase + RVA_GPH_VTABLE_ADDGLASS_SLOT,
-                               g_gameBase + RVA_GPH_ADDGLASS_ORIG,
+    okCount += PatchVtableSlot(g_gameBase + active.rvaGphVtableAddGlassSlot,
+                               g_gameBase + active.rvaGphAddGlassOrig,
                                (void*)Hook_AddGlass, (void**)&g_origAddGlass);
 
-    okCount += PatchVtableSlot(g_gameBase + RVA_GPH_VTABLE_RESET_SLOT,
-                               g_gameBase + RVA_GPH_RESET_ORIG,
+    okCount += PatchVtableSlot(g_gameBase + active.rvaGphVtableResetSlot,
+                               g_gameBase + active.rvaGphResetOrig,
                                (void*)Hook_Reset, (void**)&g_origReset);
 
-    okCount += PatchVtableSlot(g_gameBase + RVA_GLASS_VTABLE_OPENIMPL_SLOT,
-                               g_gameBase + RVA_GLASS_OPENIMPL_ORIG,
+    okCount += PatchVtableSlot(g_gameBase + active.rvaGlassVtableOpenImplSlot,
+                               g_gameBase + active.rvaGlassOpenImplOrig,
                                (void*)Hook_OpenImpl, (void**)&g_origOpenImpl);
 
     // 2. Inline Hooks（均先验证精确特征字节，版本不符则安全跳过）
-    static const uint8_t kSigShuffle[17] = {
-        0x88, 0x54, 0x24, 0x10, 0x55, 0x53, 0x56, 0x57,
-        0x41, 0x55, 0x41, 0x56, 0x48, 0x8D, 0x6C, 0x24, 0xD1
-    };
-    okCount += InstallInlineHook(g_gameBase + RVA_GPH_SHUFFLE,
+    okCount += InstallInlineHook(g_gameBase + active.rvaGphShuffle,
                                  kSigShuffle, sizeof(kSigShuffle),
                                  (void*)Hook_Shuffle, (void**)&g_origShuffle);
 
-    static const uint8_t kSigCountUnopened[19] = {
-        0x40, 0x55, 0x57, 0x41, 0x56, 0x41, 0x57, 0x48,
-        0x8D, 0x6C, 0x24, 0xC1, 0x48, 0x81, 0xEC, 0xA8, 0x00, 0x00, 0x00
-    };
-    okCount += InstallInlineHook(g_gameBase + RVA_COUNT_UNOPENED_GLASSES,
+    okCount += InstallInlineHook(g_gameBase + active.rvaCountUnopenedGlasses,
                                  kSigCountUnopened, sizeof(kSigCountUnopened),
                                  (void*)Hook_CountUnopened, (void**)&g_origCountUnopened);
 
-    static const uint8_t kSigSelectGlass[17] = {
-        0x40, 0x53, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41,
-        0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x40, 0x33, 0xF6
-    };
-    okCount += InstallInlineHook(g_gameBase + RVA_BARTENDER_SELECT_GLASS,
+    okCount += InstallInlineHook(g_gameBase + active.rvaBartenderSelectGlass,
                                  kSigSelectGlass, sizeof(kSigSelectGlass),
                                  (void*)Hook_SelectGlass, (void**)&g_origSelectGlass);
 
-    ModLog("Hooks installed: %d/7 (GameBase=0x%08X%08X)",
-           okCount, (unsigned)(g_gameBase >> 32), (unsigned)(g_gameBase & 0xFFFFFFFFULL));
+    ModLog("Hooks installed: %d/7 (Profile=%s, GameBase=0x%08X%08X)",
+           okCount, active.versionTag,
+           (unsigned)(g_gameBase >> 32), (unsigned)(g_gameBase & 0xFFFFFFFFULL));
 }
 
 BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpReserved) {
